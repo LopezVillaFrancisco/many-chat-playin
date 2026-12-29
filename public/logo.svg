@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 1024 1024"><rect width="1024" height="1024" rx="224" fill="#0fde83"/><defs><mask id="pcut20" maskUnits="userSpaceOnUse" x="-512" y="-512" width="2048" height="2048">
+    <path d="M402 292H600C670 292 727 345 727 420C727 500 660 585 560 585H446Q434 585 431 597L406 697Q403 707 393 707H287Q273 707 277 694L384 306Q388 292 402 292Z" fill="#fff"/>
+    <circle cx="604" cy="434" r="76" fill="#000"/>
+    <path d="M320 528C385 452 455 408 552 382L534 424C455 430 385 470 320 528Z" fill="#000"/><path d="M304 596C370 525 448 478 540 455L562 492C462 488 380 528 304 596Z" fill="#000"/>
+  </mask></defs>
+  <g transform="translate(512 512) scale(1.36) translate(-500 -500)">
+    <rect x="-512" y="-512" width="2048" height="2048" fill="#060606" mask="url(#pcut20)"/>
+  </g></svg>

@@ -58,12 +58,12 @@ test("el panel exige contraseña y rechaza formularios de otros sitios", async (
   const { sql, db } = connected();
   fakeMeta();
   const a = app(db);
-  for (const p of ["/admin", "/auth/start", "/auth/callback?code=x"]) assert.equal((await a.send(p)).headers.get("Location"), "/login");
+  for (const p of ["/admin", "/admin/comentarios", "/admin/conexion", "/admin/campana", "/auth/start", "/auth/callback?code=x"]) assert.equal((await a.send(p)).headers.get("Location"), "/login");
   assert.equal((await a.post("/admin/save", { name: "x" })).headers.get("Location"), "/login");
   assert.equal((await a.post("/login", { password: "mal" })).status, 401);
   const Cookie = await a.login();
   assert.equal((await a.send("/admin", { headers: { Cookie } })).status, 200);
-  assert.equal((await a.send("/admin", { headers: { Cookie: Cookie.replace(/\d\./, "9.") } })).status, 303);
+  assert.equal((await a.send("/admin", { headers: { Cookie: Cookie.replace(/=(\d+)\./, (_, t) => `=${Number(t) + 1}.`) } })).status, 303);
   assert.equal((await a.post("/admin/save", {}, { Cookie, Origin: "https://malo.test" })).status, 403);
   assert.equal(sql.prepare("SELECT COUNT(*) n FROM campaigns").get()!.n, 0);
   const weak = app(db, { ADMIN_PASSWORD: "" });
@@ -111,9 +111,34 @@ test("conectar Instagram: guarda la cuenta, activa los avisos y exige el state",
   assert.equal((await a.send("/auth/callback?code=x&state=otro-state-cualquiera", { headers: { Cookie: session } })).status, 400);
   assert.equal(calls.length, 0);
   const done = await a.send(`/auth/callback?code=x&state=${state}`, { headers: { Cookie: `${session}; ${start.headers.get("Set-Cookie")!.split(";")[0]}` } });
-  assert.equal(done.headers.get("Location"), "/admin");
+  assert.equal(done.headers.get("Location"), "/admin/conexion");
   const s = Object.fromEntries(sql.prepare("SELECT key, value FROM settings").all().map((r: any) => [r.key, r.value]));
   assert.deepEqual([s.ig_id, s.page_id, s.origin, s.subscribe_error], ["900", "77", O, ""]);
   assert.deepEqual(calls.slice(-2).map((c) => c.path), ["/111/subscriptions", "/900/subscribed_apps"]);
   assert.equal(calls.at(-2)!.body.callback_url, `${O}/webhook`);
+});
+
+test("comentarios: filtra, pagina y tolera parámetros raros", async () => {
+  const { sql, db } = connected();
+  const add = sql.prepare("INSERT INTO comments (comment_id, user_id, username, text, status, created_at) VALUES (?, ?, ?, ?, ?, ?)");
+  for (let i = 0; i < 30; i++) add.run(`c${i}`, `u${i}`, `persona${i}`, "<b>hola</b>", i ? "sent" : "failed", i);
+  const a = app(db);
+  const h = { headers: { Cookie: await a.login() } };
+  const get = async (q: string) => (await a.send(`/admin/comentarios${q}`, h)).text();
+  const rows = (s: string) => s.split("<tr>").length - 2;
+  assert.equal(rows(await get("")), 25);
+  assert.equal(rows(await get("?pagina=2")), 5);
+  assert.equal(rows(await get("?ver=fallidos")), 1);
+  assert.equal(rows(await get("?ver=constructor&pagina=-3")), 25);
+  assert.ok(!(await get("")).includes("<b>hola"));
+});
+
+test("editar: carga la campaña y vuelve al listado si no existe", async () => {
+  const { sql, db } = connected();
+  addCampaign(sql);
+  fakeMeta();
+  const a = app(db);
+  const h = { headers: { Cookie: await a.login() } };
+  assert.match(await (await a.send("/admin/campana?id=1", h)).text(), /value="guia, info"/);
+  assert.equal((await a.send("/admin/campana?id=9", h)).headers.get("Location"), "/admin");
 });

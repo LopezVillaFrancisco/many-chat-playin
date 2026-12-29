@@ -31,4 +31,6 @@ npm run db:local
 npm run dev
 ```
 
+El panel sigue el estilo de Playin Admin: los colores y formas están en `public/panel.css`. Incluye la tipografía Geist (licencia OFL) e íconos de Phosphor (MIT).
+
 El programa publicado no usa librerías de terceros. Las de `package.json` son herramientas de desarrollo, y `.npmrc` les impide ejecutar scripts al instalarse.

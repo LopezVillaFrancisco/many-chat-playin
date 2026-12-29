@@ -2,7 +2,7 @@ import { clearHold, cleanUp, ingest, sendQueued, syncMissed, type Campaign } fro
 import { hmacHex, sameText, validSignature } from "./crypto.ts";
 import { dropSetting, putSetting, readSettings, type Env } from "./env.ts";
 import { connect, connectionOf, loginUrl, parseWebhook, recentMedia, subscribe, type Media } from "./meta.ts";
-import { legal, loginPage, page, panel, type Counted, type Recent } from "./panel.ts";
+import { campaignPage, campaignsPage, commentsPage, connectionPage, esc, FILTERS, legal, loginPage, page, PAGE_SIZE, type Counted, type Recent, type Shell } from "./panel.ts";
 
 const SESSION = "__Host-panel";
 const STATE = "__Host-state";
@@ -45,40 +45,46 @@ async function receive(req: Request, env: Env, ctx: ExecutionContext, origin: st
   return new Response("ok");
 }
 
-async function showPanel(env: Env, editing: Partial<Campaign> | null, error = ""): Promise<Response> {
+async function shell(env: Env): Promise<Shell> {
   const settings = await readSettings(env.DB);
-  const conn = connectionOf(settings);
-  const [campaigns, recent] = await env.DB.batch([
-    env.DB.prepare(
-      `SELECT g.*, COUNT(CASE WHEN c.status = 'sent' THEN 1 END) sent, COUNT(CASE WHEN c.status IN ('queued', 'sending') THEN 1 END) waiting,
-              COUNT(CASE WHEN c.status IN ('failed', 'expired') THEN 1 END) failed
-       FROM campaigns g LEFT JOIN comments c ON c.campaign_id = g.id GROUP BY g.id ORDER BY g.id DESC`,
-    ),
-    env.DB.prepare(
-      `SELECT c.username, c.text, c.status, c.error, c.created_at, g.name campaign FROM comments c LEFT JOIN campaigns g ON g.id = c.campaign_id
-       ORDER BY c.created_at DESC LIMIT 50`,
-    ),
-  ]);
+  return { settings, conn: connectionOf(settings), now: Date.now() };
+}
+
+async function showCampaigns(env: Env): Promise<Response> {
+  const { results } = await env.DB.prepare(
+    `SELECT g.*, COUNT(CASE WHEN c.status = 'sent' THEN 1 END) sent, COUNT(CASE WHEN c.status IN ('queued', 'sending') THEN 1 END) waiting,
+            COUNT(CASE WHEN c.status IN ('failed', 'expired') THEN 1 END) failed
+     FROM campaigns g LEFT JOIN comments c ON c.campaign_id = g.id GROUP BY g.id ORDER BY g.id DESC`,
+  ).all<Counted>();
+  return campaignsPage({ ...(await shell(env)), campaigns: results });
+}
+
+async function showCampaign(env: Env, campaign: Partial<Campaign>, error = ""): Promise<Response> {
+  const d = await shell(env);
   let media: Media[] = [];
   let mediaError = "";
-  if (conn) {
+  if (d.conn) {
     try {
-      media = await recentMedia(conn, 25);
+      media = await recentMedia(d.conn, 25);
     } catch (e) {
       mediaError = (e as Error).message;
     }
   }
-  return panel({
-    settings,
-    conn,
-    campaigns: campaigns.results as unknown as Counted[],
-    recent: recent.results as unknown as Recent[],
-    media,
-    mediaError,
-    editing,
-    error,
-    now: Date.now(),
-  });
+  return campaignPage({ ...d, campaign, media, mediaError, error });
+}
+
+async function showComments(env: Env, q: URLSearchParams): Promise<Response> {
+  const filter = Object.hasOwn(FILTERS, q.get("ver") ?? "") ? q.get("ver")! : "todos";
+  const at = Math.min(10_000, Math.max(1, Math.trunc(Number(q.get("pagina"))) || 1));
+  const [counted, rows] = await env.DB.batch([
+    env.DB.prepare("SELECT status, COUNT(*) n FROM comments GROUP BY status"),
+    env.DB.prepare(
+      `SELECT c.username, c.text, c.status, c.error, c.created_at, g.name campaign FROM comments c LEFT JOIN campaigns g ON g.id = c.campaign_id
+       WHERE c.status IN (SELECT value FROM json_each(?1)) ORDER BY c.created_at DESC LIMIT ?2 OFFSET ?3`,
+    ).bind(JSON.stringify(FILTERS[filter].statuses), PAGE_SIZE, (at - 1) * PAGE_SIZE),
+  ]);
+  const counts = Object.fromEntries((counted.results as { status: string; n: number }[]).map((r) => [r.status, r.n]));
+  return commentsPage({ ...(await shell(env)), rows: rows.results as unknown as Recent[], counts, filter, at });
 }
 
 async function save(form: FormData, env: Env): Promise<Response> {
@@ -99,7 +105,7 @@ async function save(form: FormData, env: Env): Promise<Response> {
   else if (c.dm_text.length > 640) error = "El mensaje puede tener hasta 640 caracteres.";
   else if (c.button_title.length > 20) error = "El texto del botón puede tener hasta 20 caracteres.";
   else if (!URL.canParse(c.button_url) || new URL(c.button_url).protocol !== "https:") error = "El link tiene que empezar con https://";
-  if (error) return showPanel(env, c, error);
+  if (error) return showCampaign(env, c, error);
   const values = [c.name, c.keywords, c.media_id, c.dm_text, c.button_title, new URL(c.button_url).href, c.public_reply];
   await (c.id
     ? env.DB.prepare("UPDATE campaigns SET name = ?1, keywords = ?2, media_id = ?3, dm_text = ?4, button_title = ?5, button_url = ?6, public_reply = ?7 WHERE id = ?8").bind(...values, c.id)
@@ -109,7 +115,7 @@ async function save(form: FormData, env: Env): Promise<Response> {
 }
 
 async function finishLogin(req: Request, env: Env, url: URL): Promise<Response> {
-  const fail = (why: string) => page("No se pudo conectar", `<h1>No se pudo conectar</h1><p>${why}</p><p><a class="btn" href="/auth/start">Probar de nuevo</a></p>`, 400);
+  const fail = (why: string) => page("No se pudo conectar", `<p>${esc(why)}</p><p><a class="btn primary" href="/auth/start">Probar de nuevo</a></p>`, 400);
   const state = url.searchParams.get("state") ?? "";
   const code = url.searchParams.get("code");
   if (!code || state.length < 16 || !sameText(state, cookie(req, STATE))) return fail("El permiso se canceló o venció.");
@@ -132,9 +138,9 @@ async function finishLogin(req: Request, env: Env, url: URL): Promise<Response> 
       (e: Error) => e.message,
     );
     await putSetting(db, "subscribe_error", problem).run();
-    return go("/admin", `${STATE}=; Max-Age=0; ${COOKIE}`);
+    return go("/admin/conexion", `${STATE}=; Max-Age=0; ${COOKIE}`);
   } catch (e) {
-    return fail((e as Error).message.replace(/[&<>"']/g, " "));
+    return fail((e as Error).message);
   }
 }
 
@@ -185,12 +191,16 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
       await env.DB.prepare("DELETE FROM campaigns WHERE id = ?1").bind(id).run();
       return go("/admin");
     }
-  } else if (path === "/admin") {
-    const id = Number(url.searchParams.get("edit"));
-    return showPanel(env, id ? await env.DB.prepare("SELECT * FROM campaigns WHERE id = ?1").bind(id).first<Campaign>() : null);
+  } else if (path === "/admin") return showCampaigns(env);
+  else if (path === "/admin/comentarios") return showComments(env, url.searchParams);
+  else if (path === "/admin/conexion") return connectionPage(await shell(env));
+  else if (path === "/admin/campana") {
+    const id = Number(url.searchParams.get("id"));
+    const campaign = id ? await env.DB.prepare("SELECT * FROM campaigns WHERE id = ?1").bind(id).first<Campaign>() : {};
+    return campaign ? showCampaign(env, campaign) : go("/admin");
   } else if (path === "/auth/start") {
     const missing = (["META_APP_ID", "META_CONFIG_ID", "META_APP_SECRET", "META_VERIFY_TOKEN"] as const).filter((k) => !env[k]);
-    if (missing.length) return page("Falta configurar", `<h1>Falta configurar</h1><p>Completá: ${missing.join(", ")}. Los pasos están en docs/CONFIGURAR.md.</p><p><a href="/admin">Volver</a></p>`, 400);
+    if (missing.length) return page("Falta configurar", `<p>Completá ${missing.join(", ")}. Los pasos están en docs/CONFIGURAR.md.</p><p><a class="btn quiet" href="/admin/conexion">Volver</a></p>`, 400);
     const state = crypto.randomUUID();
     return go(loginUrl(env, `${url.origin}/auth/callback`, state), `${STATE}=${state}; Max-Age=600; ${COOKIE}`);
   } else if (path === "/auth/callback") return finishLogin(req, env, url);
