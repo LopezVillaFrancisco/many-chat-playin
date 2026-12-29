@@ -1,0 +1,4 @@
+# Solo para probar en tu computadora: copiá este archivo como .dev.vars. Nunca lo subas a GitHub.
+ADMIN_PASSWORD=una-clave-larga-de-16-o-mas
+META_APP_SECRET=
+META_VERIFY_TOKEN=
